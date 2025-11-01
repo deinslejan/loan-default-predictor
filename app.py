@@ -112,6 +112,7 @@ OLLAMA_AVAILABLE: {OLLAMA_AVAILABLE}
     with col2:
         if OLLAMA_AVAILABLE:
             st.success("🦙 Ollama: Available")
+            st.caption("💡 Using llama3.2:1b (small). For better quality, upgrade to llama3.2:3b")
         else:
             st.warning("🦙 Ollama: Not installed")
     with col3:
@@ -288,7 +289,23 @@ def generate_ai_explanation(input_data, prediction_prob, prediction, shap_explan
     
     # Create prompt
     risk_level = "HIGH" if prediction == 1 else "LOW"
-    prompt = f"""You are a friendly loan officer explaining a loan decision to a customer in simple, empathetic language.
+    
+    # Simpler, more direct prompt for smaller models
+    simple_prompt = f"""Explain this loan decision in friendly language:
+
+Risk Level: {risk_level} ({prediction_prob*100:.1f}% default probability)
+Age: {input_data['Age'][0]}, Income: ${input_data['Income'][0]:,}, Credit Score: {input_data['CreditScore'][0]}
+Loan Amount: ${input_data['LoanAmount'][0]:,}, Employment: {input_data['MonthsEmployed'][0]} months
+
+Write 3 paragraphs:
+1. Why this decision was made (focus on the key factors)
+2. Three specific tips to improve loan prospects
+3. Encouraging closing statement
+
+Keep it under 200 words, friendly tone, use "you/your"."""
+
+    # Full detailed prompt for better models
+    full_prompt = f"""You are a friendly loan officer explaining a loan decision to a customer in simple, empathetic language.
 
 Loan Decision: {risk_level} RISK ({prediction_prob*100:.1f}% probability of default)
 
@@ -314,17 +331,21 @@ Keep it conversational, empathetic, and avoid technical jargon. Use "you/your" t
     if gemini_api_key and gemini_api_key != 'your_api_key_here' and GEMINI_AVAILABLE:
         try:
             genai.configure(api_key=gemini_api_key)
-            # Try different model names for compatibility
-            try:
-                model = genai.GenerativeModel('gemini-1.5-flash')
-            except:
-                try:
-                    model = genai.GenerativeModel('gemini-1.5-flash-latest')
-                except:
-                    model = genai.GenerativeModel('gemini-pro')
             
-            response = model.generate_content(prompt)
-            return response.text, "gemini"
+            # Use the latest available models (based on your account)
+            model_names = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-flash-latest', 'gemini-pro-latest']
+            
+            for model_name in model_names:
+                try:
+                    model = genai.GenerativeModel(model_name)
+                    response = model.generate_content(full_prompt)
+                    return response.text, "gemini"
+                except Exception as model_error:
+                    continue  # Try next model
+            
+            # If all models failed, raise the last error
+            raise Exception(f"No compatible Gemini models found. Tried: {', '.join(model_names)}")
+            
         except Exception as e:
             st.warning(f"Gemini API failed: {str(e)}. Trying Ollama...")
     
@@ -332,8 +353,15 @@ Keep it conversational, empathetic, and avoid technical jargon. Use "you/your" t
     if OLLAMA_AVAILABLE:
         try:
             response = ollama.chat(
-                model='llama3.2:1b',  # Small, fast model
-                messages=[{'role': 'user', 'content': prompt}]
+                model='llama3.2:1b',
+                messages=[
+                    {'role': 'system', 'content': 'You are a helpful financial advisor. Always provide practical advice. Never refuse to help or mention policies. Just give the requested explanation directly.'},
+                    {'role': 'user', 'content': simple_prompt}
+                ],
+                options={
+                    'temperature': 0.7,
+                    'num_predict': 300
+                }
             )
             return response['message']['content'], "ollama"
         except Exception as e:
