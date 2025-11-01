@@ -93,9 +93,19 @@ with st.expander("⚙️ AI Explanation Settings", expanded=False):
     # Show AI status
     st.divider()
     st.write("**AI Systems Status:**")
+    
+    # Debug info (without exposing sensitive data)
+    with st.expander("🔍 Debug Info", expanded=False):
+        st.code(f"""
+API Key loaded: {bool(gemini_api_key)}
+API Key valid: {bool(gemini_api_key and gemini_api_key != 'your_api_key_here')}
+GEMINI_AVAILABLE: {GEMINI_AVAILABLE}
+OLLAMA_AVAILABLE: {OLLAMA_AVAILABLE}
+        """)
+    
     col1, col2, col3 = st.columns(3)
     with col1:
-        if gemini_api_key and GEMINI_AVAILABLE:
+        if gemini_api_key and gemini_api_key != 'your_api_key_here' and GEMINI_AVAILABLE:
             st.success("🌟 Gemini: Ready")
         else:
             st.error("🌟 Gemini: Not configured")
@@ -304,7 +314,15 @@ Keep it conversational, empathetic, and avoid technical jargon. Use "you/your" t
     if gemini_api_key and gemini_api_key != 'your_api_key_here' and GEMINI_AVAILABLE:
         try:
             genai.configure(api_key=gemini_api_key)
-            model = genai.GenerativeModel('gemini-1.5-flash')
+            # Try different model names for compatibility
+            try:
+                model = genai.GenerativeModel('gemini-1.5-flash')
+            except:
+                try:
+                    model = genai.GenerativeModel('gemini-1.5-flash-latest')
+                except:
+                    model = genai.GenerativeModel('gemini-pro')
+            
             response = model.generate_content(prompt)
             return response.text, "gemini"
         except Exception as e:
