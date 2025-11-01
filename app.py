@@ -4,6 +4,20 @@ import pickle
 import shap
 import matplotlib.pyplot as plt 
 import io
+import os
+
+# AI explanation imports
+try:
+    import google.generativeai as genai
+    GEMINI_AVAILABLE = True
+except ImportError:
+    GEMINI_AVAILABLE = False
+
+try:
+    import ollama
+    OLLAMA_AVAILABLE = True
+except ImportError:
+    OLLAMA_AVAILABLE = False
 
 # === 1. Load Model, Preprocessor, and Column Names ===
 try:
@@ -42,6 +56,22 @@ st.write("""
 This app uses a Logistic Regression model to predict the probability of a customer
 defaulting on a loan. Please enter the applicant's details on the left.
 """)
+
+# === AI Configuration (Expandable) ===
+with st.expander("⚙️ AI Explanation Settings (Optional)", expanded=False):
+    st.write("Enable AI-powered explanations for more natural, conversational insights.")
+    gemini_api_key = st.text_input(
+        "Google Gemini API Key (Optional - Get free key at https://makersuite.google.com/app/apikey)",
+        type="password",
+        help="If not provided, will try Ollama (local) or use rule-based explanations"
+    )
+    if gemini_api_key:
+        st.success("✅ Gemini API key configured!")
+    else:
+        if OLLAMA_AVAILABLE:
+            st.info("ℹ️ No API key. Will use Ollama (local) if available, or rule-based explanations.")
+        else:
+            st.info("ℹ️ No API key. Using rule-based explanations. Install Ollama for local AI: https://ollama.com")
 
 
 # === 3. Get User Input (Sidebar) ===
@@ -191,6 +221,103 @@ def get_feature_explanation(feature_name, feature_value, shap_value, is_increasi
     
     return explanation
 
+def generate_ai_explanation(input_data, prediction_prob, prediction, shap_explanation, gemini_api_key=None):
+    """
+    Generate AI-powered explanation using Gemini (primary) or Ollama (fallback).
+    """
+    
+    # Prepare data for AI
+    top_features = []
+    shap_vals = shap_explanation.values
+    feature_vals = shap_explanation.data
+    feature_names_list = shap_explanation.feature_names
+    
+    # Get top 5 features
+    feature_importance = [(abs(shap_vals[i]), i) for i in range(len(shap_vals))]
+    feature_importance.sort(reverse=True)
+    
+    for _, idx in feature_importance[:5]:
+        feat_name = feature_names_list[idx]
+        feat_val = feature_vals[idx]
+        shap_val = shap_vals[idx]
+        direction = "increases risk" if shap_val > 0 else "decreases risk"
+        top_features.append(f"- {feat_name} = {feat_val:.2f} (SHAP: {shap_val:.3f}, {direction})")
+    
+    # Create prompt
+    risk_level = "HIGH" if prediction == 1 else "LOW"
+    prompt = f"""You are a friendly loan officer explaining a loan decision to a customer in simple, empathetic language.
+
+Loan Decision: {risk_level} RISK ({prediction_prob*100:.1f}% probability of default)
+
+Customer Profile:
+- Age: {input_data['Age'][0]} years
+- Income: ${input_data['Income'][0]:,}
+- Loan Amount: ${input_data['LoanAmount'][0]:,}
+- Credit Score: {input_data['CreditScore'][0]}
+- Employment: {input_data['EmploymentType'][0]} for {input_data['MonthsEmployed'][0]} months
+- Debt-to-Income Ratio: {input_data['DTIRatio'][0]:.1%}
+
+Top factors affecting this decision:
+{chr(10).join(top_features)}
+
+Please provide:
+1. A brief, friendly explanation of why this decision was made (2-3 sentences)
+2. 3 specific, actionable recommendations for the customer to improve their loan prospects
+3. An encouraging closing statement
+
+Keep it conversational, empathetic, and avoid technical jargon. Use "you/your" to address the customer directly."""
+
+    # Try Gemini first
+    if gemini_api_key and GEMINI_AVAILABLE:
+        try:
+            genai.configure(api_key=gemini_api_key)
+            model = genai.GenerativeModel('gemini-1.5-flash')
+            response = model.generate_content(prompt)
+            return response.text, "gemini"
+        except Exception as e:
+            st.warning(f"Gemini API failed: {str(e)}. Trying Ollama...")
+    
+    # Fallback to Ollama
+    if OLLAMA_AVAILABLE:
+        try:
+            response = ollama.chat(
+                model='llama3.2:1b',  # Small, fast model
+                messages=[{'role': 'user', 'content': prompt}]
+            )
+            return response['message']['content'], "ollama"
+        except Exception as e:
+            st.warning(f"Ollama failed: {str(e)}. Using rule-based explanation.")
+    
+    # Fallback to rule-based
+    if prediction == 1:
+        fallback = f"""Based on your application, we've identified a higher risk of default ({prediction_prob*100:.1f}% probability).
+
+**Key Concerns:**
+The main factors affecting this assessment are your current financial profile, particularly regarding income relative to the loan amount and your credit history.
+
+**What You Can Do:**
+1. **Improve your credit score** - Pay down existing debts and ensure all bills are paid on time
+2. **Increase your income** or consider a smaller loan amount to improve your debt-to-income ratio
+3. **Add a co-signer** with strong credit to significantly improve your approval chances
+
+**Next Steps:**
+Don't be discouraged! Many customers improve their financial profile and successfully obtain loans. Consider working with a financial advisor to strengthen your application."""
+    else:
+        fallback = f"""Great news! Your application shows a low risk profile ({prediction_prob*100:.1f}% default probability).
+
+**Why This Decision:**
+Your strong financial foundation - including stable employment, good credit history, and healthy debt-to-income ratio - indicates you're well-positioned to manage this loan responsibly.
+
+**Recommendations:**
+1. **Maintain your credit score** by continuing to pay bills on time
+2. **Keep your debt-to-income ratio stable** - avoid taking on additional significant debts
+3. **Continue building your emergency fund** to ensure you can handle unexpected expenses
+
+**Moving Forward:**
+You're in a strong position! Maintaining these positive financial habits will continue to serve you well."""
+    
+    return fallback, "rule-based"
+
 @st.cache_data
 def get_shap_plot(_explainer, _features_processed, _feature_names):
     """Generates a SHAP waterfall plot showing top features."""
@@ -270,10 +397,46 @@ if st.sidebar.button("Predict Loan Default Risk", type="primary"):
         # Generate and display the plot
         shap_plot_buffer, shap_explanation = get_shap_plot(explainer, input_processed_df, feature_names)
         
-        # Create two columns for technical and customer-friendly views
-        tab1, tab2 = st.tabs(["📊 Simple Explanation", "🔬 Technical View"])
+        # Create three tabs for different explanation types
+        tab1, tab2, tab3 = st.tabs(["🤖 AI Explanation", "📊 Simple Explanation", "🔬 Technical View"])
         
         with tab1:
+            st.write("### AI-Powered Personalized Explanation")
+            
+            with st.spinner("Generating personalized explanation..."):
+                ai_explanation, source = generate_ai_explanation(
+                    input_data, 
+                    prediction_prob, 
+                    prediction, 
+                    shap_explanation,
+                    gemini_api_key if 'gemini_api_key' in locals() else None
+                )
+            
+            # Show which AI was used
+            if source == "gemini":
+                st.caption("🌟 Powered by Google Gemini AI")
+            elif source == "ollama":
+                st.caption("🦙 Powered by Ollama (Local AI)")
+            else:
+                st.caption("📋 Rule-based explanation")
+            
+            # Display the AI explanation
+            st.markdown(ai_explanation)
+            
+            # Add a feedback section
+            st.divider()
+            col1, col2, col3 = st.columns(3)
+            with col1:
+                if st.button("Helpful"):
+                    st.success("Thank you for your feedback!")
+            with col2:
+                if st.button("Not helpful"):
+                    st.info("We'll work on improving our explanations!")
+            with col3:
+                if st.button("Need clarification"):
+                    st.info("Please contact our support team for personalized assistance.")
+        
+        with tab2:
             st.write("### What This Means For You")
             st.write("Here are the main factors that influenced your loan assessment:")
             
@@ -305,7 +468,7 @@ if st.sidebar.button("Predict Loan Default Risk", type="primary"):
             
             st.info("💡 **Tip:** Red items increase risk, blue items decrease risk. Focus on improving the red factors to get better loan terms!")
         
-        with tab2:
+        with tab3:
             st.write("""
             This waterfall plot shows the **top 10 features** that most influenced the prediction.
             Features pushing towards **higher risk** are shown in red, while features pushing 
