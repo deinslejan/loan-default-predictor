@@ -9,3 +9,4 @@ jupyter
 shap
 google-generativeai
 ollama
+python-dotenv

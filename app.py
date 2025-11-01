@@ -5,6 +5,10 @@ import shap
 import matplotlib.pyplot as plt 
 import io
 import os
+from dotenv import load_dotenv
+
+# Load environment variables from .env file
+load_dotenv()
 
 # AI explanation imports
 try:
@@ -51,31 +55,60 @@ st.set_page_config(
     layout="wide"
 )
 
-st.title("🏦 Loan Default Risk Predictor & Explainer") # <-- NEW: Updated title
+st.title("🏦 Loan Default Risk Predictor & Explainer")
 st.write("""
 This app uses a Logistic Regression model to predict the probability of a customer
 defaulting on a loan. Please enter the applicant's details on the left.
 """)
 
-# === AI Configuration (Expandable) ===
-with st.expander("⚙️ AI Explanation Settings (Optional)", expanded=False):
-    st.write("Enable AI-powered explanations for more natural, conversational insights.")
-    gemini_api_key = st.text_input(
-        "Google Gemini API Key (Optional - Get free key at https://makersuite.google.com/app/apikey)",
-        type="password",
-        help="If not provided, will try Ollama (local) or use rule-based explanations"
-    )
-    if gemini_api_key:
-        st.success("✅ Gemini API key configured!")
+# === AI Configuration ===
+# Try to load API key from .env first
+gemini_api_key = os.getenv('GEMINI_API_KEY')
+
+# Show configuration info
+with st.expander("⚙️ AI Explanation Settings", expanded=False):
+    if gemini_api_key and gemini_api_key != 'your_api_key_here':
+        st.success("✅ Gemini API key loaded from .env file!")
+        st.info("💡 To change it, edit the `.env` file in the project root.")
     else:
-        if OLLAMA_AVAILABLE:
-            st.info("ℹ️ No API key. Will use Ollama (local) if available, or rule-based explanations.")
+        st.warning("⚠️ No Gemini API key found in .env file")
+        st.write("""
+        **To enable Gemini AI:**
+        1. Create a `.env` file in the project root (copy from `.env.example`)
+        2. Get a free API key: https://makersuite.google.com/app/apikey
+        3. Add it to `.env`: `GEMINI_API_KEY=your_key_here`
+        4. Restart the app
+        """)
+        
+        # Option to override with manual input
+        manual_key = st.text_input(
+            "Or enter API key temporarily (not recommended for production)",
+            type="password",
+            help="This will only work for this session"
+        )
+        if manual_key:
+            gemini_api_key = manual_key
+            st.success("✅ Temporary API key set!")
+    
+    # Show AI status
+    st.divider()
+    st.write("**AI Systems Status:**")
+    col1, col2, col3 = st.columns(3)
+    with col1:
+        if gemini_api_key and GEMINI_AVAILABLE:
+            st.success("🌟 Gemini: Ready")
         else:
-            st.info("ℹ️ No API key. Using rule-based explanations. Install Ollama for local AI: https://ollama.com")
+            st.error("🌟 Gemini: Not configured")
+    with col2:
+        if OLLAMA_AVAILABLE:
+            st.success("🦙 Ollama: Available")
+        else:
+            st.warning("🦙 Ollama: Not installed")
+    with col3:
+        st.info("📋 Rule-based: Always available")
 
 
 # === 3. Get User Input (Sidebar) ===
-# ... (This whole section is unchanged) ...
 st.sidebar.header("Applicant Information")
 col1, col2 = st.sidebar.columns(2)
 with col1:
@@ -268,7 +301,7 @@ Please provide:
 Keep it conversational, empathetic, and avoid technical jargon. Use "you/your" to address the customer directly."""
 
     # Try Gemini first
-    if gemini_api_key and GEMINI_AVAILABLE:
+    if gemini_api_key and gemini_api_key != 'your_api_key_here' and GEMINI_AVAILABLE:
         try:
             genai.configure(api_key=gemini_api_key)
             model = genai.GenerativeModel('gemini-1.5-flash')
@@ -409,7 +442,7 @@ if st.sidebar.button("Predict Loan Default Risk", type="primary"):
                     prediction_prob, 
                     prediction, 
                     shap_explanation,
-                    gemini_api_key if 'gemini_api_key' in locals() else None
+                    gemini_api_key
                 )
             
             # Show which AI was used
